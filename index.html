@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Калькулятор наценки Excel</title>
+    <script src="xlsx.full.min.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 15px; background: #f4f6f9; color: #333; }
+        .container { max-width: 1100px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
+        .controls { display: flex; gap: 12px; align-items: center; margin-bottom: 15px; background: #f8fafc; padding: 12px; border-radius: 6px; }
+        .btn { background: #3182ce; color: white; border: none; padding: 8px 14px; font-weight: bold; border-radius: 5px; cursor: pointer; font-size: 13px; }
+        .btn-download { background: #38a169; }
+        .btn:disabled { background: #cbd5e1; cursor: not-allowed; }
+        .btn-delete { background: #e53e3e; padding: 4px 8px; font-size: 11px; border-radius: 4px; color: white; border: none; cursor: pointer; }
+        .btn-delete:hover { background: #c53030; }
+        input[type="number"] { padding: 5px; text-align: center; border: 1px solid #cbd5e1; border-radius: 4px; }
+        .markup-input { width: 55px; }
+        .qty-input { width: 65px; font-size: 12px; font-weight: bold; }
+        .table-wrapper { overflow-x: auto; margin-top: 15px; border: 1px solid #e2e8f0; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; }
+        th { background: #f1f5f9; }
+        .old-col { background: #f8fafc; color: #64748b; }
+        .markup-col { background: #e6f4ea; font-weight: bold; color: #137333; }
+        .error-msg { color: #dc2626; background: #fee2e2; padding: 10px; border-radius: 6px; margin-bottom: 15px; display: none; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div id="error_block" class="error-msg"></div>
+    <div class="controls">
+        <input type="file" id="excel_file" accept=".xlsx, .xls" style="display: none;" />
+        <button class="btn" onclick="document.getElementById('excel_file').click()">Выбрать файл</button>
+        <span id="file_name_display" style="font-size:13px; font-weight:bold; color:#4a5568;">Файл не выбран</span>
+        <label style="font-size: 13px;">Наценка: <input type="number" id="markup_input" class="markup-input" value="10" min="0" oninput="processData()">%</label>
+        <button class="btn btn-download" id="btn_download" onclick="downloadExcel()" disabled>Скачать Excel</button>
+    </div>
+    <div id="table_container" class="table-wrapper">
+        <p style="padding: 20px; text-align: center; color: #64748b; margin: 0;">Загрузите исходный файл заказа.</p>
+    </div>
+</div>
+<script>
+let fileBuf = null, originalRawData = [], goodsForPreview = [], originalFileName = "заказ.xlsx";
+let colQtyIdx = -1, colPriceIdx = -1, colSumIdx = -1;
+
+document.getElementById('excel_file').addEventListener('change', function(e) {
+    showError(""); if (!e.target.files.length) return;
+    const targetFile = e.target.files[0]; originalFileName = targetFile.name;
+    document.getElementById('file_name_display').innerText = originalFileName;
+    const reader = new FileReader();
+    reader.onload = function(evt) {
+        try {
+            fileBuf = evt.target.result;
+            const workbook = XLSX.read(new Uint8Array(fileBuf), { type: 'array' });
+            const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+            originalRawData = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+            findHeaders();
+            processData(true); 
+        } catch (err) { showError("Ошибка чтения файла: " + err.message); }
+    };
+    reader.readAsArrayBuffer(targetFile);
+});
+
+function showError(t) { const b = document.getElementById('error_block'); b.innerText = t; b.style.display = t ? 'block' : 'none'; }
+
+function findHeaders() {
+    for (let r = 0; r < originalRawData.length; r++) {
+        let row = originalRawData[r]; if (!row || row.length === 0) continue;
+        const clean = row.map(c => String(c).trim().toLowerCase());
+        if (clean.includes('количество') && clean.includes('цена')) {
+            colQtyIdx = clean.indexOf('количество'); colPriceIdx = clean.indexOf('цена'); colSumIdx = clean.indexOf('сумма');
+            break;
+        }
+    }
+}
+function processData(isFirstLoad = false) {
+    if (!fileBuf || colQtyIdx === -1) return; showError("");
+    try {
+        const markup = parseFloat(document.getElementById('markup_input').value) || 0;
+        let oldTotal = 0, newTotal = 0, tempGoods = [], productCounter = 0, startReading = false;
+
+        for (let r = 0; r < originalRawData.length; r++) {
+            let row = originalRawData[r]; if (!row || row.length === 0) continue;
+            const clean = row.map(c => String(c).trim().toLowerCase());
+            if (!startReading) {
+                if (clean.includes('количество') && clean.includes('цена')) startReading = true;
+                continue;
+            }
+            if (clean.some(c => c.includes('итого:'))) break;
+            const fileQty = parseFloat(row[colQtyIdx]), filePrice = parseFloat(row[colPriceIdx]);
+            if (!isNaN(filePrice) && filePrice > 0) {
+                if (!isFirstLoad && goodsForPreview.length > 0) {
+                    let productName = row.find(v => String(v).length > 15) || "Товар";
+                    let existingItem = goodsForPreview.find(g => g.name === productName);
+                    if (!existingItem) continue; 
+                }
+
+                let qty = isFirstLoad ? (isNaN(fileQty) ? 0 : fileQty) : (goodsForPreview.find(g => g.num === productCounter + 1) ? goodsForPreview.find(g => g.num === productCounter + 1).qty : fileQty);
+                const oldSum = filePrice * qty; oldTotal += oldSum;
+                const nPrice = Number((filePrice * (1 + markup / 100)).toFixed(2));
+                const nSum = Number((nPrice * qty).toFixed(2)); newTotal += nSum;
+                
+                tempGoods.push({
+                    num: productCounter + 1, name: row.find(v => String(v).length > 15) || "Товар",
+                    qty: qty, oldPrice: filePrice, oldSum: oldSum, newPrice: nPrice, newSum: nSum
+                });
+                productCounter++;
+            }
+        }
+        goodsForPreview = tempGoods; recalculateTotals();
+        document.getElementById('btn_download').disabled = false;
+    } catch (err) { showError("Ошибка обработки: " + err.message); }
+}
+
+function recalculateTotals() {
+    let oldTotal = 0, newTotal = 0;
+    goodsForPreview.forEach(g => { oldTotal += g.oldSum; newTotal += g.newSum; });
+    renderCompactTable(oldTotal, newTotal);
+}
+
+function updateQty(index, newQtyValue) {
+    let parsedQty = parseFloat(newQtyValue); if (isNaN(parsedQty) || parsedQty < 0) parsedQty = 0;
+    if (goodsForPreview[index]) {
+        goodsForPreview[index].qty = parsedQty;
+        goodsForPreview[index].oldSum = goodsForPreview[index].oldPrice * parsedQty;
+        goodsForPreview[index].newSum = goodsForPreview[index].newPrice * parsedQty;
+    }
+    recalculateTotals();
+}
+
+function deleteRow(index) {
+    goodsForPreview.splice(index, 1);
+    goodsForPreview.forEach((g, idx) => g.num = idx + 1);
+    recalculateTotals();
+}
+
+function renderCompactTable(oldTotal, newTotal) {
+    let html = `<table><tr><th>Действие</th><th>№</th><th>Товары</th><th>Кол-во (изменяемое)</th><th class="old-col">Цена(исх)</th><th class="old-col">Сумма(исх)</th><th class="markup-col">Цена(нац)</th><th class="markup-col">Сумма(нац)</th></tr>`;
+    goodsForPreview.forEach((g, idx) => {
+        html += `<tr>
+            <td><button class="btn btn-delete" onclick="deleteRow(${idx})">❌</button></td>
+            <td>${g.num}</td>
+            <td style="max-width:320px; white-space:normal; word-break:break-word;">${g.name}</td>
+            <td><input type="number" class="qty-input" min="0" value="${g.qty}" oninput="updateQty(${idx}, this.value)"> шт</td>
+            <td class="old-col">${g.oldPrice.toFixed(2)}</td>
+            <td class="old-col">${g.oldSum.toFixed(2)}</td>
+            <td class="markup-col">${g.newPrice.toFixed(2)}</td>
+            <td class="markup-col">${g.newSum.toFixed(2)}</td>
+        </tr>`;
+    });
+    html += `<tr style="font-weight:bold; background:#f1f5f9;"><td colspan="4" style="text-align:right;">Итого:</td><td class="old-col" colspan="2" style="text-align:center;">${oldTotal.toFixed(2)}</td><td class="markup-col" colspan="2" style="text-align:center;">${newTotal.toFixed(2)}</td></tr></table>`;
+    document.getElementById('table_container').innerHTML = html;
+}
+
+function downloadExcel() {
+    if (goodsForPreview.length === 0) return;
+    try {
+        const exportData = [["№", "Товары (работы, услуги)", "Количество", "Цена", "Сумма"]];
+        let finalTotalSum = 0;
+        goodsForPreview.forEach(g => {
+            exportData.push([g.num, g.name, g.qty, g.newPrice, g.newSum]); finalTotalSum += g.newSum;
+        });
+        exportData.push(["", "Итого:", "", "", Number(finalTotalSum.toFixed(2))]);
+        const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(exportData);
+        const range = XLSX.utils.decode_range(ws['!ref']);
+        for (let R = range.s.r; R <= range.e.r; ++R) {
+            for (let C = range.s.c; C <= range.e.c; ++C) {
+                const cell_ref = XLSX.utils.encode_cell({ c: C, r: R }); if (!ws[cell_ref]) continue;
+                ws[cell_ref].s = { border: { top: { style: "thin", color: { rgb: "CCCCCC" } }, bottom: { style: "thin", color: { rgb: "CCCCCC" } }, left: { style: "thin", color: { rgb: "CCCCCC" } }, right: { style: "thin", color: { rgb: "CCCCCC" } } } };
+                if (C === 0 || C === 2) ws[cell_ref].s.alignment = { horizontal: "center" }; else if (C >= 3) ws[cell_ref].s.alignment = { horizontal: "right" };
+            }
+        }
+        const max_widths = [];
+        exportData.forEach(row => { row.forEach((val, colIdx) => { const textLength = String(val).length; if (!max_widths[colIdx] || textLength > max_widths[colIdx]) max_widths[colIdx] = textLength; }); });
+        ws['!cols'] = max_widths.map(w => ({ wch: w + 5 }));
+        XLSX.utils.book_append_sheet(wb, ws, "Итоговый заказ");
+        XLSX.writeFile(wb, originalFileName.replace(/(\.xlsx|\.xls)$/, '_итоговый$1'));
+    } catch (err) { showError("Ошибка сохранения файла: " + err.message); }
+}
+</script>
+</body>
+</html>
